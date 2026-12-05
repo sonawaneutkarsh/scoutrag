@@ -112,7 +112,12 @@ def test_3_bounded_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         client.delete("/index")
         resp = client.post(
             "/ask",
-            json={"question": "How do you configure timeouts in Python HTTPX?"},
+            json={
+                "question": (
+                    "According to the installation page on flask.palletsprojects.com, "
+                    "which dependencies are installed automatically with Flask?"
+                )
+            },
         )
         assert resp.status_code == 200, resp.text
         payload = resp.json()
@@ -131,7 +136,12 @@ def test_4_index_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
         first = client.post(
             "/ask",
-            json={"question": "What is the default timeout duration in Python HTTPX before raising TimeoutException?"},
+            json={
+                "question": (
+                    "According to the installation page on flask.palletsprojects.com, "
+                    "what minimum Python version does Flask support and which dependencies are installed automatically?"
+                )
+            },
         )
         assert first.status_code == 200, first.text
         first_data = first.json()
@@ -143,7 +153,12 @@ def test_4_index_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
         second = client.post(
             "/ask",
-            json={"question": "How do you set or disable request timeouts in Python HTTPX?"},
+            json={
+                "question": (
+                    "On flask.palletsprojects.com installation docs, which automatically installed dependency "
+                    "signs Flask's session cookie and which dependency renders templates?"
+                )
+            },
         )
         assert second.status_code == 200, second.text
         second_data = second.json()
@@ -156,7 +171,7 @@ def test_4_index_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert second_data["coverage"]["hits"] >= 3
         assert second_data["coverage"]["best_similarity"] >= 0.45
         assert len(second_data["citations"]) >= 1
-        assert "none" in second_data["answer"].lower() or "timeout" in second_data["answer"].lower()
+        assert "itsdangerous" in second_data["answer"].lower() or "jinja" in second_data["answer"].lower()
 
         idx_after = client.get("/index").json()
         assert idx_after["total_chunks"] == idx_before["total_chunks"]
@@ -288,16 +303,21 @@ def test_6_local_only_default_and_gemini_opt_in(
     client_gemini = get_llm_client(get_settings())
     assert isinstance(client_gemini, GeminiClient)
 
-    # 5. Full local-only ask -> fetch -> cited answer flow with zero API keys set.
+    # 5. Full local-only ask -> fetch -> cited answer flow with zero LLM API keys set.
     with _make_isolated_client(tmp_path, monkeypatch) as client:
         client.delete("/index")
         resp = client.post(
             "/ask",
-            json={"question": "Which helper function in sqlite-vec Python converts floats to BLOB format?"},
+            json={
+                "question": (
+                    "According to the sandbox docs on jinja.palletsprojects.com, "
+                    "which class creates a sandboxed Jinja environment?"
+                )
+            },
         )
         assert resp.status_code == 200, resp.text
         payload = resp.json()
         assert payload["route"] == "fetched"
         assert len(payload["fetched_pages"]) >= 1
         assert len(payload["citations"]) >= 1
-        assert "serialize_float32" in payload["answer"]
+        assert "SandboxedEnvironment" in payload["answer"]

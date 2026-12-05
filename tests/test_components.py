@@ -18,7 +18,14 @@ from scoutrag.config import get_settings
 from scoutrag.coverage import evaluate_coverage
 from scoutrag.indexer import RetrievedChunk, VectorIndex
 from scoutrag.llm import GeminiClient, LLMConfigError, OllamaClient, get_llm_client
-from scoutrag.planner import _is_challenge_response, parse_ddg_html, plan_exploration
+from scoutrag.planner import (
+    ExplorationPlan,
+    _is_challenge_response,
+    parse_cc_cdx_lines,
+    parse_ddg_html,
+    plan_exploration,
+    search_candidate_urls,
+)
 
 
 def test_indexer_dedup_and_staleness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -490,6 +497,171 @@ def test_brave_search_opt_in_with_local_stub(
             detail = err_resp.json()["detail"]
             assert "search unavailable" in detail.lower()
             assert "bad-secret-token" not in detail
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_commoncrawl_backend_and_empty_domains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local stub-server test for SCOUTRAG_SEARCH=commoncrawl: collinfo resolution,
+    CDX JSON parsing + dedup, Playwright fetch + cited answer, and no-domain empty return."""
+    cc_requests: list[str] = []
+
+    class CCStubHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            port = self.server.server_address[1]
+            if self.path == "/collinfo.json":
+                cc_requests.append(self.path)
+                body = json.dumps(
+                    [
+                        {
+                            "id": "CC-MAIN-2026-47",
+                            "cdx-api": f"http://127.0.0.1:{port}/CC-MAIN-2026-47-index",
+                        }
+                    ]
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path.startswith("/CC-MAIN-2026-47-index"):
+                cc_requests.append(self.path)
+                # Return NDJSON with duplicate URLs and a tracking param URL to test dedup.
+                lines = [
+                    json.dumps({"url": f"http://127.0.0.1:{port}/novadb/ports", "status": "200"}),
+                    json.dumps({"url": f"http://127.0.0.1:{port}/novadb/ports", "status": "200"}),
+                    json.dumps({"url": f"http://127.0.0.1:{port}/novadb/ports?ref=blog", "status": "200"}),
+                    json.dumps({"url": f"http://127.0.0.1:{port}/novadb/storage", "status": "200"}),
+                ]
+                body = ("\n".join(lines) + "\n").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/robots.txt":
+                body = b"User-agent: *\nAllow: /\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/novadb/ports":
+                body = (
+                    b"<html><head><title>NovaDB Ports</title></head><body><main>"
+                    b"<h1>NovaDB Network Ports</h1>"
+                    b"<p>NovaDB listens on port 9182 for client queries and port 9183 for cluster heartbeats.</p>"
+                    b"</main></body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/novadb/storage":
+                body = (
+                    b"<html><head><title>NovaDB Storage</title></head><body><main>"
+                    b"<h1>NovaDB Storage</h1><p>NovaDB writes immutable segments to .nseg files.</p>"
+                    b"</main></body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    # Unit check CDX NDJSON parsing + dedup directly.
+    parsed = parse_cc_cdx_lines(
+        '\n{"url": "https://a.example/x#sec"}\n{"url": "https://a.example/x"}\n'
+        '{"url": "https://a.example/y?ref=foo"}\nbad-json\n{"url": "https://a.example/z"}\n'
+    )
+    assert parsed == ["https://a.example/x", "https://a.example/z"]
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), CCStubHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("SCOUTRAG_LLM", raising=False)
+        monkeypatch.delenv("SCOUTRAG_SEARCH_API_KEY", raising=False)
+        monkeypatch.setenv("SCOUTRAG_DATA_DIR", str(tmp_path))
+        monkeypatch.setenv("SCOUTRAG_DB_PATH", str(tmp_path / "scoutrag.db"))
+        monkeypatch.setenv("SCOUTRAG_LOG_PATH", str(tmp_path / "queries.jsonl"))
+        monkeypatch.setenv("SCOUTRAG_SEARCH", "commoncrawl")
+        monkeypatch.setenv("SCOUTRAG_CC_COLLINFO_URL", f"http://127.0.0.1:{port}/collinfo.json")
+        # Unreachable DDG URL proves Common Crawl never falls back to DDG.
+        monkeypatch.setenv("SCOUTRAG_DDG_URL", "http://127.0.0.1:9/html/")
+
+        import asyncio
+
+        # 1. No target_domains -> returns [] immediately, never hits DDG or CC index.
+        no_dom_plan = ExplorationPlan(queries=["nova db ports"], target_domains=[], stop_if="done")
+        assert asyncio.run(search_candidate_urls(no_dom_plan, get_settings())) == []
+        assert cc_requests == []
+
+        # 2. Target domain present -> resolves collinfo, queries <latest>-index, dedups, fetches, answers.
+        dom_plan = ExplorationPlan(
+            queries=["ports cluster"],
+            target_domains=[f"127.0.0.1:{port}"],
+            stop_if="done",
+        )
+        candidates = asyncio.run(search_candidate_urls(dom_plan, get_settings()))
+        assert f"http://127.0.0.1:{port}/novadb/ports" in candidates
+        assert f"http://127.0.0.1:{port}/novadb/storage" in candidates
+        assert len(candidates) == len(set(candidates))
+        assert any(r == "/collinfo.json" for r in cc_requests)
+        assert any(r.startswith("/CC-MAIN-2026-47-index?") for r in cc_requests)
+
+        with TestClient(create_app(get_settings())) as client:
+            # Domain-named question via /ask -> CC stub -> Playwright -> cited answer.
+            r_dom = client.post(
+                "/ask",
+                json={
+                    "question": (
+                        "According to novadb.org, what network ports does NovaDB listen on?"
+                    )
+                },
+            )
+            assert r_dom.status_code == 200, r_dom.text
+            d_dom = r_dom.json()
+            assert d_dom["route"] == "fetched"
+            assert "9182" in d_dom["answer"]
+            assert len(d_dom["citations"]) >= 1
+
+            # Clear index, then ask a no-domain question -> clean not_found (never falls back to DDG 503).
+            client.delete("/index")
+            r_nodom = client.post("/ask", json={"question": "Who won the Global Widget Award in 2032?"})
+            assert r_nodom.status_code == 200, r_nodom.text
+            assert r_nodom.json()["route"] == "not_found"
+            assert r_nodom.json()["answer"] == NOT_FOUND_ANSWER
+            assert r_nodom.json()["citations"] == []
+
+        # Unsupported SCOUTRAG_SEARCH value -> 503 Search unavailable.
+        monkeypatch.setenv("SCOUTRAG_SEARCH", "nonexistent_backend")
+        with TestClient(create_app(get_settings())) as bad_client:
+            r_bad = bad_client.post("/ask", json={"question": "What port?"})
+            assert r_bad.status_code == 503
+            assert "search unavailable" in r_bad.json()["detail"].lower()
     finally:
         server.shutdown()
         server.server_close()

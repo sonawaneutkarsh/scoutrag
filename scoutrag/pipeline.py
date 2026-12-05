@@ -43,10 +43,20 @@ class ScoutRAGAgent:
         target_domains: list[str] = []
         fetched_pages: list[dict[str, Any]] = []
 
+        explored = False
         if coverage.verdict == "INDEX":
             ans = await synthesize_answer(clean_q, self.index, llm, self.settings)
-            route = "not_found" if ans.route == "not_found" else "index"
+            if ans.route == "answered":
+                route = "index"
+            else:
+                logger.info(
+                    "coverage verdict=INDEX could not answer from existing chunks; falling back to EXPLORE"
+                )
+                explored = True
         else:
+            explored = True
+
+        if explored:
             plan = await plan_exploration(clean_q, coverage, llm)
             planner_queries = plan.queries
             target_domains = plan.target_domains

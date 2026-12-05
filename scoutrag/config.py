@@ -21,9 +21,11 @@ class Settings:
     ollama_model: str
     gemini_api_key: str
     gemini_model: str
+    search_backend: str = ""
     search_api_key: str = ""
     ddg_html_url: str = "https://html.duckduckgo.com/html/"
     brave_search_url: str = "https://api.search.brave.com/res/v1/web/search"
+    cc_collinfo_url: str = "https://index.commoncrawl.org/collinfo.json"
     embed_model: str = "all-MiniLM-L6-v2"
     # Deliberate deviation from ~500 tokens: all-MiniLM-L6-v2 silently truncates inputs
     # past 256 wordpiece tokens, so chunking at ~256 tokens (with 50-token overlap) keeps
@@ -53,6 +55,7 @@ def get_settings() -> Settings:
     ollama_model = os.environ.get("SCOUTRAG_OLLAMA_MODEL", "qwen2.5:7b").strip() or "qwen2.5:7b"
     gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_model = os.environ.get("SCOUTRAG_GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    search_backend = os.environ.get("SCOUTRAG_SEARCH", "").strip().lower()
     search_api_key = os.environ.get("SCOUTRAG_SEARCH_API_KEY", "").strip()
     ddg_html_url = (
         os.environ.get("SCOUTRAG_DDG_URL", "https://html.duckduckgo.com/html/").strip()
@@ -61,6 +64,10 @@ def get_settings() -> Settings:
     brave_search_url = (
         os.environ.get("SCOUTRAG_BRAVE_URL", "https://api.search.brave.com/res/v1/web/search").strip()
         or "https://api.search.brave.com/res/v1/web/search"
+    )
+    cc_collinfo_url = (
+        os.environ.get("SCOUTRAG_CC_COLLINFO_URL", "https://index.commoncrawl.org/collinfo.json").strip()
+        or "https://index.commoncrawl.org/collinfo.json"
     )
 
     return Settings(
@@ -72,7 +79,9 @@ def get_settings() -> Settings:
         ollama_model=ollama_model,
         gemini_api_key=gemini_api_key,
         gemini_model=gemini_model,
+        search_backend=search_backend,
         search_api_key=search_api_key,
         ddg_html_url=ddg_html_url,
         brave_search_url=brave_search_url,
+        cc_collinfo_url=cc_collinfo_url,
     )

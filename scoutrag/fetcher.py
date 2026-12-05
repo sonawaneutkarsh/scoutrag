@@ -310,13 +310,16 @@ class WebFetcher:
                         elif 200 <= status < 400:
                             if page.url and page.url.startswith("http"):
                                 recorded_url = page.url.split("#", 1)[0]
-                            # Give client-rendered pages a short chance to hydrate without exceeding 15s.
-                            try:
-                                await page.wait_for_load_state("networkidle", timeout=2000)
-                            except Exception:
-                                pass
                             html = await page.content()
                             title, text = extract_main_text(html)
+                            # Only wait for networkidle if DOM content looks like an unhydrated JS shell.
+                            if len(text) < 250:
+                                try:
+                                    await page.wait_for_load_state("networkidle", timeout=1200)
+                                    html = await page.content()
+                                    title, text = extract_main_text(html)
+                                except Exception:
+                                    pass
                     except Exception as exc:
                         logger.warning("Playwright failed fetching %s: %s", url, exc)
                     finally:

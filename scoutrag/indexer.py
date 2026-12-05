@@ -14,6 +14,7 @@ Architectural trade-offs:
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -83,6 +84,18 @@ def _parse_iso(ts: str) -> datetime:
 
 def _normalize_for_hash(text: str) -> str:
     return " ".join(text.split())
+
+
+def _rerank_score(chunk_content: str, chunk_url: str, sim: float, query: str) -> float:
+    tokens = [
+        tok for tok in re.findall(r"[a-z0-9_]+", query.lower())
+        if len(tok) >= 3 and tok not in {"the", "and", "for", "with", "what", "which", "does", "according", "are", "how", "from", "into"}
+    ]
+    if not tokens:
+        return sim
+    haystack = (chunk_content + " " + chunk_url).lower()
+    hits = sum(1 for t in set(tokens) if t in haystack)
+    return sim + 0.10 * (hits / len(set(tokens)))
 
 
 def compute_chunk_hash(text: str) -> str:
@@ -336,6 +349,7 @@ class VectorIndex:
         *,
         top_k: int = 5,
         now: datetime | None = None,
+        hybrid_rerank: bool = False,
     ) -> list[RetrievedChunk]:
         """Return up to top_k non-stale chunks ordered by descending cosine similarity."""
         if top_k <= 0:
@@ -352,7 +366,8 @@ class VectorIndex:
 
             # Over-fetch KNN candidates first and filter stale chunks in SQL/Python so stale
             # rows never displace fresh matches out of top_k.
-            k_limit = min(total_vec, max(top_k * 6, 50))
+            target_pool = max(top_k * 4, 20) if (hybrid_rerank and isinstance(query, str)) else top_k
+            k_limit = min(total_vec, max(target_pool * 4, 50))
             while True:
                 rows = conn.execute(
                     """
@@ -383,11 +398,16 @@ class VectorIndex:
                             similarity=sim,
                         )
                     )
-                    if len(fresh) >= top_k:
-                        return fresh
+                    if len(fresh) >= target_pool:
+                        break
 
-                if k_limit >= total_vec:
-                    return fresh
+                if len(fresh) >= target_pool or k_limit >= total_vec:
+                    if hybrid_rerank and isinstance(query, str) and fresh:
+                        fresh.sort(
+                            key=lambda c: _rerank_score(c.content, c.url, c.similarity, query),
+                            reverse=True,
+                        )
+                    return fresh[:top_k]
                 k_limit = min(total_vec, k_limit * 2)
 
     def has_source(self, url: str) -> bool:

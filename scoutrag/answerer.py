@@ -24,7 +24,7 @@ Return a single JSON object with EXACTLY these keys:
 }
 
 Rules:
-- Read ALL excerpts [1] through [N] carefully, including code snippets and short notes.
+- Read ALL excerpts [1] through [N] carefully, including code snippets, function/class parameter defaults, and short notes.
 - Set "found": true whenever ANY excerpt directly contains the answer.
 - Set "found": false if the answer is NOT present in the excerpts (never guess or use outside memory).
 - Every factual claim in "answer" MUST include an inline [n] citation matching the excerpt number.
@@ -143,7 +143,7 @@ async def synthesize_answer(
 ) -> AnswerResult:
     """Retrieve top-5 non-stale chunks, run 1 grounded LLM call, and verify citations."""
     cfg = settings or get_settings()
-    chunks = index.search(question, top_k=cfg.answer_top_k)
+    chunks = index.search(question, top_k=cfg.answer_top_k, hybrid_rerank=True)
     if not chunks:
         return AnswerResult(answer=NOT_FOUND_ANSWER, citations=[], route="not_found")
 

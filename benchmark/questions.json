@@ -1,115 +1,115 @@
 {
   "sites": [
-    "https://www.python-httpx.org",
-    "https://alexgarcia.xyz/sqlite-vec",
-    "https://flask.palletsprojects.com"
+    "https://flask.palletsprojects.com",
+    "https://jinja.palletsprojects.com",
+    "https://werkzeug.palletsprojects.com"
   ],
   "questions": [
     {
-      "id": "httpx_default_timeout",
-      "site": "https://www.python-httpx.org",
-      "question": "What is the default timeout duration in Python HTTPX before raising a TimeoutException?",
-      "expected_answer": "5 seconds of network inactivity (HTTPX raises a TimeoutException after 5 seconds by default).",
-      "expected_all": ["5"],
-      "expected_any": ["second", "5s", "TimeoutException"],
-      "source_url": "https://www.python-httpx.org/advanced/timeouts/"
-    },
-    {
-      "id": "httpx_timeout_types",
-      "site": "https://www.python-httpx.org",
-      "question": "What are the four types of timeouts configurable in Python HTTPX?",
-      "expected_answer": "connect, read, write, and pool timeouts.",
-      "expected_all": ["connect", "read", "write", "pool"],
-      "expected_any": [],
-      "source_url": "https://www.python-httpx.org/advanced/timeouts/"
-    },
-    {
-      "id": "httpx_async_client",
-      "site": "https://www.python-httpx.org",
-      "question": "Which client class does Python HTTPX provide for making asynchronous HTTP requests?",
-      "expected_answer": "AsyncClient (httpx.AsyncClient).",
-      "expected_all": ["AsyncClient"],
-      "expected_any": [],
-      "source_url": "https://www.python-httpx.org/async/"
-    },
-    {
-      "id": "httpx_disable_timeout",
-      "site": "https://www.python-httpx.org",
-      "question": "How do you disable timeouts for an individual request in Python HTTPX?",
-      "expected_answer": "Pass timeout=None to the request (or to httpx.Client).",
-      "expected_all": ["None"],
-      "expected_any": ["timeout=None", "timeout"],
-      "source_url": "https://www.python-httpx.org/advanced/timeouts/"
-    },
-    {
-      "id": "sqlite_vec_load",
-      "site": "https://alexgarcia.xyz/sqlite-vec",
-      "question": "In Python, which function loads sqlite-vec SQL functions into a sqlite3 connection?",
-      "expected_answer": "sqlite_vec.load() (after calling enable_load_extension(True)).",
-      "expected_all": ["load"],
-      "expected_any": ["sqlite_vec.load", "enable_load_extension"],
-      "source_url": "https://alexgarcia.xyz/sqlite-vec/python.html"
-    },
-    {
-      "id": "sqlite_vec_serialize",
-      "site": "https://alexgarcia.xyz/sqlite-vec",
-      "question": "Which helper function in sqlite-vec Python converts a list of floats into the compact BLOB format?",
-      "expected_answer": "serialize_float32() (which internally calls struct.pack()).",
-      "expected_all": ["serialize_float32"],
-      "expected_any": [],
-      "source_url": "https://alexgarcia.xyz/sqlite-vec/python.html"
-    },
-    {
-      "id": "sqlite_vec_types",
-      "site": "https://alexgarcia.xyz/sqlite-vec",
-      "question": "What are the three vector element types supported by sqlite-vec constructor functions?",
-      "expected_answer": "float32, int8, and bit.",
-      "expected_all": ["float32", "int8", "bit"],
-      "expected_any": [],
-      "source_url": "https://alexgarcia.xyz/sqlite-vec/api-reference.html"
-    },
-    {
-      "id": "flask_default_port",
+      "id": "flask_blueprints_intro",
       "site": "https://flask.palletsprojects.com",
-      "question": "What local host and port does Flask's built-in `flask run` server listen on by default?",
-      "expected_answer": "127.0.0.1 on port 5000 (http://127.0.0.1:5000).",
-      "expected_all": ["5000"],
-      "expected_any": ["127.0.0.1", "localhost"],
-      "source_url": "https://flask.palletsprojects.com/en/stable/quickstart/"
+      "question": "According to flask.palletsprojects.com, what are blueprints in Flask intended for and which version introduced them?",
+      "expected_answer": "Blueprints were added in version 0.7 and are used to factor an application into components and register them at a URL prefix or subdomain.",
+      "expected_all": ["0.7"],
+      "expected_any": ["component", "prefix", "subdomain", "blueprint"],
+      "source_url": "https://flask.palletsprojects.com/en/stable/blueprints/"
     },
     {
-      "id": "flask_avoid_filename",
+      "id": "flask_required_deps",
       "site": "https://flask.palletsprojects.com",
-      "question": "Why does the Flask quickstart warn against naming your application file flask.py?",
-      "expected_answer": "Because naming the file flask.py conflicts with Flask itself when importing.",
+      "question": "According to the installation page on flask.palletsprojects.com, which dependencies are installed automatically when installing Flask?",
+      "expected_answer": "Werkzeug, Jinja, MarkupSafe, ItsDangerous, Click, and Blinker.",
+      "expected_all": ["Werkzeug", "Jinja", "MarkupSafe", "ItsDangerous", "Click"],
+      "expected_any": [],
+      "source_url": "https://flask.palletsprojects.com/en/stable/installation/"
+    },
+    {
+      "id": "flask_python_version",
+      "site": "https://flask.palletsprojects.com",
+      "question": "According to the installation page on flask.palletsprojects.com, what is the minimum Python version Flask supports?",
+      "expected_answer": "Python 3.9 and newer.",
+      "expected_all": ["3.9"],
+      "expected_any": [],
+      "source_url": "https://flask.palletsprojects.com/en/stable/installation/"
+    },
+    {
+      "id": "flask_mod_wsgi",
+      "site": "https://flask.palletsprojects.com",
+      "question": "According to the mod_wsgi deployment docs on flask.palletsprojects.com, which command makes it easy to configure and start mod_wsgi without writing Apache httpd configuration?",
+      "expected_answer": "mod_wsgi-express.",
+      "expected_all": ["mod_wsgi-express"],
+      "expected_any": [],
+      "source_url": "https://flask.palletsprojects.com/en/stable/deploying/mod_wsgi/"
+    },
+    {
+      "id": "jinja_name_origin",
+      "site": "https://jinja.palletsprojects.com",
+      "question": "According to the FAQ on jinja.palletsprojects.com, why is Jinja called Jinja?",
+      "expected_answer": "Jinja is a Japanese Shinto shrine or temple, and temple and template share a similar English pronunciation.",
       "expected_all": [],
-      "expected_any": ["conflict", "conflicts", "Flask itself"],
-      "source_url": "https://flask.palletsprojects.com/en/stable/quickstart/"
+      "expected_any": ["shrine", "temple", "Shinto"],
+      "source_url": "https://jinja.palletsprojects.com/en/stable/faq/"
     },
     {
-      "id": "flask_auto_discovery",
-      "site": "https://flask.palletsprojects.com",
-      "question": "Which two filenames does Flask automatically discover without passing `--app` to `flask run`?",
-      "expected_answer": "app.py and wsgi.py.",
-      "expected_all": ["app.py", "wsgi.py"],
+      "id": "jinja_sandbox_class",
+      "site": "https://jinja.palletsprojects.com",
+      "question": "According to the sandbox docs on jinja.palletsprojects.com, which class creates a sandboxed Jinja environment and what exception is raised on unsafe attribute access?",
+      "expected_answer": "SandboxedEnvironment creates a sandboxed environment and SecurityError is raised on unsafe attribute access.",
+      "expected_all": ["SandboxedEnvironment", "SecurityError"],
       "expected_any": [],
-      "source_url": "https://flask.palletsprojects.com/en/stable/quickstart/"
+      "source_url": "https://jinja.palletsprojects.com/en/stable/sandbox/"
+    },
+    {
+      "id": "jinja_i18n_extension",
+      "site": "https://jinja.palletsprojects.com",
+      "question": "According to the extensions docs on jinja.palletsprojects.com, what is the import name for Jinja's i18n extension and which method adds an extension after Environment creation?",
+      "expected_answer": "jinja2.ext.i18n is the import name, and add_extension() adds an extension after creation time.",
+      "expected_all": ["jinja2.ext.i18n", "add_extension"],
+      "expected_any": [],
+      "source_url": "https://jinja.palletsprojects.com/en/stable/extensions/"
+    },
+    {
+      "id": "werkzeug_optional_deps",
+      "site": "https://werkzeug.palletsprojects.com",
+      "question": "According to the installation page on werkzeug.palletsprojects.com, which two optional dependencies provide request log highlighting and a faster reloader for the development server?",
+      "expected_answer": "Colorama provides request log highlighting and Watchdog provides a faster, more efficient reloader.",
+      "expected_all": ["Colorama", "Watchdog"],
+      "expected_any": [],
+      "source_url": "https://werkzeug.palletsprojects.com/en/stable/installation/"
+    },
+    {
+      "id": "werkzeug_proxy_fix",
+      "site": "https://werkzeug.palletsprojects.com",
+      "question": "According to the ProxyFix middleware docs on werkzeug.palletsprojects.com, what are the default values of x_for, x_proto, x_host, x_port, and x_prefix on ProxyFix?",
+      "expected_answer": "x_for=1, x_proto=1, x_host=0, x_port=0, and x_prefix=0.",
+      "expected_all": ["1", "0"],
+      "expected_any": ["x_for", "x_proto"],
+      "source_url": "https://werkzeug.palletsprojects.com/en/stable/middleware/proxy_fix/"
+    },
+    {
+      "id": "werkzeug_context_locals",
+      "site": "https://werkzeug.palletsprojects.com",
+      "question": "According to the context locals docs on werkzeug.palletsprojects.com, which Python standard library module does Werkzeug wrap instead of threading.local to store per-context data?",
+      "expected_answer": "contextvars (ContextVar).",
+      "expected_all": [],
+      "expected_any": ["contextvars", "ContextVar"],
+      "source_url": "https://werkzeug.palletsprojects.com/en/stable/local/"
     }
   ],
   "unanswerable": [
     {
       "id": "unanswerable_1",
-      "question": "What is the monthly license price of Python HTTPX Quantum Enterprise Cloud announced in 2029?",
+      "question": "What is the monthly license price of Flask Quantum Cloud announced on flask.palletsprojects.com in 2032?",
       "expected_answer": "I could not find that in the sources I fetched."
     },
     {
       "id": "unanswerable_2",
-      "question": "Which team won the sqlite-vec Global Benchmark Trophy in December 2031?",
+      "question": "According to jinja.palletsprojects.com, what arguments does jinja2.quantum_render() accept?",
       "expected_answer": "I could not find that in the sources I fetched."
     },
     {
       "id": "unanswerable_3",
-      "question": "What arguments does Flask's `app.quantum_route()` method accept?",
+      "question": "Which team won the Global Widget Design Award in November 2031?",
       "expected_answer": "I could not find that in the sources I fetched."
     }
   ]

@@ -1,13 +1,16 @@
-"""Exploration planner + search backends (keyless DuckDuckGo HTML default + opt-in Brave API).
+"""Exploration planner + search backends (DuckDuckGo HTML default, opt-in Common Crawl / Brave).
 
 Trade-offs:
-- Default (no key): DuckDuckGo HTML (`html.duckduckgo.com/html/`) keeps the core demo
+- Default (`duckduckgo`): DuckDuckGo HTML (`html.duckduckgo.com/html/`) keeps the core demo
   100% keyless. If DDG returns HTTP 202 or a human-verification challenge, ScoutRAG stops
   immediately (never retries, never falls back to another DDG endpoint, never bypasses)
   and raises `SearchUnavailableError` so callers never mistake a search outage for an
   unanswerable question.
-- Opt-in (`SCOUTRAG_SEARCH_API_KEY`): Brave Search API provides a sanctioned JSON endpoint
-  when a key is explicitly configured.
+- Opt-in (`SCOUTRAG_SEARCH=commoncrawl`): Resolves the latest crawl index from
+  `collinfo.json` and queries Common Crawl's open CDX index with `target_domains`. Free and
+  keyless, at the cost of snapshot latency (weeks old) and URL-pattern matching rather than
+  full-text relevance ranking — returns no candidates if the planner names no domains.
+- Opt-in (`SCOUTRAG_SEARCH_API_KEY` or `SCOUTRAG_SEARCH=brave`): Sanctioned Brave Search JSON API.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+CC_USER_AGENT = "ScoutRAG/0.1 (+https://github.com/sonawaneutkarsh/scoutrag)"
 
 _SKIP_EXTENSIONS = (
     ".pdf",
@@ -48,7 +52,55 @@ _SKIP_EXTENSIONS = (
     ".mp3",
     ".exe",
     ".dmg",
+    ".xml",
+    ".txt",
 )
+
+_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "can",
+    "do",
+    "docs",
+    "documentation",
+    "does",
+    "for",
+    "from",
+    "how",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "of",
+    "on",
+    "or",
+    "that",
+    "the",
+    "their",
+    "this",
+    "to",
+    "use",
+    "used",
+    "using",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+    "according",
+}
+
+_CC_INDEX_CACHE: dict[str, str] = {}
+_CC_DOMAIN_CACHE: dict[tuple[str, str], list[str]] = {}
 
 
 class SearchUnavailableError(RuntimeError):
@@ -68,7 +120,7 @@ Output MUST be a single JSON object with EXACTLY these keys:
 
 Rules:
 - Emit 2 to 4 queries (never more than 4).
-- Make queries keyword-rich and search-engine friendly (include exact library/product names and key terms).
+- Make queries keyword-rich and preserve specific nouns, module/feature names, or section names from the question (e.g. 'faq', 'sandbox', 'installation', 'proxyfix', 'blueprints', 'extensions', 'mod_wsgi').
 - Leave "target_domains" as [] unless the user's question literally names a specific website or domain.
 - Output valid JSON only, with no markdown fences or commentary."""
 
@@ -280,7 +332,7 @@ async def _fetch_ddg_query(
     if resp.status_code == 202 or _is_challenge_response(resp.text):
         raise SearchUnavailableError(
             "Search unavailable: DuckDuckGo HTML returned an HTTP 202 / anti-bot verification challenge. "
-            "Set SCOUTRAG_SEARCH_API_KEY to use the opt-in Brave Search API or retry from an unchallenged network."
+            "Set SCOUTRAG_SEARCH=commoncrawl or SCOUTRAG_SEARCH_API_KEY, or retry from an unchallenged network."
         )
 
     if resp.status_code != 200:
@@ -352,14 +404,315 @@ async def _fetch_brave_query(
     return urls
 
 
+def _extract_cc_keywords(queries: list[str], target_domains: list[str]) -> list[str]:
+    domain_tokens: set[str] = set()
+    for dom in target_domains:
+        for part in re.split(r"[.\-]+", dom.lower()):
+            if part:
+                domain_tokens.add(part)
+
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for q in queries:
+        # Remove any site: clauses or domain strings before tokenizing keywords.
+        cleaned_q = re.sub(r"site:\S+", " ", q.lower())
+        for tok in re.findall(r"[a-z0-9_]+", cleaned_q):
+            if len(tok) < 3 or tok in _STOPWORDS or tok in domain_tokens:
+                continue
+            if tok not in seen:
+                seen.add(tok)
+                keywords.append(tok)
+    return keywords
+
+
+def parse_cc_cdx_lines(raw_text: str) -> list[str]:
+    """Parse newline-delimited JSON captures from Common Crawl's CDX index API."""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for line in raw_text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        status = obj.get("status")
+        if status is not None and str(status).strip() != "200":
+            continue
+        raw_url = obj.get("url")
+        if not isinstance(raw_url, str):
+            continue
+        clean = _sanitize_candidate_url(raw_url, unwrap_ddg=False)
+        if not clean:
+            continue
+        parsed = urlparse(clean)
+        # Skip tracking/referral duplicates that flood Common Crawl domain captures.
+        if parsed.query and any(
+            k in parsed.query.lower() for k in ("ref=", "utm_", "highlight=", "featured_on=")
+        ):
+            continue
+        if clean not in seen:
+            seen.add(clean)
+            urls.append(clean)
+    return urls
+
+
+async def _cc_get_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, str] | None = None,
+    max_attempts: int = 5,
+) -> httpx.Response:
+    """GET Common Crawl index endpoint with polite backoff on transient 502/503/504."""
+    last_exc: Exception | None = None
+    last_resp: httpx.Response | None = None
+    for attempt in range(max_attempts):
+        try:
+            resp = await client.get(
+                url,
+                params=params,
+                headers={"User-Agent": CC_USER_AGENT, "Accept": "application/json"},
+                follow_redirects=True,
+            )
+            last_resp = resp
+            if resp.status_code in (502, 503, 504) and attempt < max_attempts - 1:
+                await asyncio.sleep(min(2.0, 0.8 * (attempt + 1)))
+                continue
+            return resp
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(min(2.0, 0.8 * (attempt + 1)))
+                continue
+            raise SearchUnavailableError(
+                f"Search unavailable: Common Crawl index request failed ({type(exc).__name__})."
+            ) from exc
+
+    if last_resp is not None:
+        return last_resp
+    raise SearchUnavailableError(f"Search unavailable: Common Crawl request failed ({last_exc}).")
+
+
+async def _resolve_cc_index_url(client: httpx.AsyncClient, collinfo_url: str) -> str:
+    cached = _CC_INDEX_CACHE.get(collinfo_url)
+    if cached:
+        return cached
+
+    resp = await _cc_get_with_retry(client, collinfo_url)
+    if resp.status_code != 200:
+        raise SearchUnavailableError(
+            f"Search unavailable: Common Crawl collinfo.json returned HTTP {resp.status_code}."
+        )
+    try:
+        collections = resp.json()
+    except ValueError as exc:
+        raise SearchUnavailableError(
+            "Search unavailable: Common Crawl collinfo.json returned invalid JSON."
+        ) from exc
+
+    if not isinstance(collections, list) or not collections or not isinstance(collections[0], dict):
+        raise SearchUnavailableError(
+            "Search unavailable: Common Crawl collinfo.json returned an empty or unexpected list."
+        )
+
+    latest = collections[0]
+    cdx_api = latest.get("cdx-api")
+    if isinstance(cdx_api, str) and cdx_api.startswith(("http://", "https://")):
+        resolved = cdx_api
+    else:
+        crawl_id = str(latest.get("id", "")).strip()
+        if not crawl_id:
+            raise SearchUnavailableError(
+                "Search unavailable: Common Crawl collinfo.json entry missing 'id' and 'cdx-api'."
+            )
+        parsed = urlparse(collinfo_url)
+        resolved = f"{parsed.scheme}://{parsed.netloc}/{crawl_id}-index"
+
+    _CC_INDEX_CACHE[collinfo_url] = resolved
+    logger.info("commoncrawl resolved latest index=%s", resolved)
+    return resolved
+
+
+def _score_and_rank_cc_urls(urls: list[str], keywords: list[str]) -> list[str]:
+    if not keywords:
+        return urls
+
+    scored: list[tuple[int, int, int, str]] = []
+    for idx, url in enumerate(urls):
+        parsed = urlparse(url)
+        slug = (parsed.path + " " + parsed.query).lower()
+        score = 0
+        for kw in keywords:
+            stem = kw[:5] if len(kw) >= 6 else kw
+            if kw in slug:
+                score += 3
+            elif len(stem) >= 4 and stem in slug:
+                score += 1
+        not_latest = 1 if "/en/latest/" not in slug else 0
+        # Slight preference for concise page paths over deep or giant index/changelog URLs when tied.
+        scored.append((-score, -not_latest, len(parsed.path), idx, url))
+
+    scored.sort()
+    positive = [item[-1] for item in scored if item[0] < 0]
+    if positive:
+        # Return keyword-matched pages directly (avoiding padding with unrelated 200KB API/changelog pages);
+        # only pad up to 3 pages if fewer than 2 matched so the index still gets multi-page breadth.
+        rest = [item[-1] for item in scored if item[0] == 0]
+        combined = positive[:6]
+        if len(combined) < 2:
+            combined.extend(rest[: 3 - len(combined)])
+        return combined
+    return [item[-1] for item in scored[:6]]
+
+
+async def _search_commoncrawl(
+    plan: ExplorationPlan,
+    cfg: Settings,
+    *,
+    max_candidates: int = 8,
+) -> list[str]:
+    """Query Common Crawl CDX index using target_domains and query keywords.
+
+    If the planner names no target_domains, returns [] immediately without falling back to DDG.
+    """
+    if not plan.target_domains:
+        logger.info("commoncrawl: planner named no target_domains; returning 0 candidates.")
+        return []
+
+    keywords = _extract_cc_keywords(plan.queries, plan.target_domains)
+    per_domain_urls: list[list[str]] = []
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        cdx_api = await _resolve_cc_index_url(client, cfg.cc_collinfo_url)
+
+        for d_idx, domain in enumerate(plan.target_domains):
+            cache_key = (cdx_api, domain)
+            cached_domain_urls = _CC_DOMAIN_CACHE.get(cache_key)
+            if cached_domain_urls is not None:
+                ranked = _score_and_rank_cc_urls(cached_domain_urls, keywords)
+                per_domain_urls.append(ranked[:max_candidates])
+                continue
+
+            if d_idx > 0:
+                await asyncio.sleep(0.4)
+
+            domain_hits: list[str] = []
+            seen_dom: set[str] = set()
+            had_server_outage = False
+
+            # Quick single <domain>/*<keyword>* probe (handles pattern-matching CDX/stubs)
+            # with clean timeout > CC's 10s gateway timeout so we don't abort mid-flight.
+            if keywords:
+                try:
+                    resp = await client.get(
+                        cdx_api,
+                        params={"url": f"{domain}/*{keywords[0]}*", "output": "json", "limit": "25"},
+                        headers={"User-Agent": CC_USER_AGENT, "Accept": "application/json"},
+                        timeout=11.5,
+                        follow_redirects=True,
+                    )
+                    if resp.status_code == 200:
+                        for u in parse_cc_cdx_lines(resp.text):
+                            if u not in seen_dom:
+                                seen_dom.add(u)
+                                domain_hits.append(u)
+                    elif resp.status_code >= 500:
+                        had_server_outage = True
+                except httpx.HTTPError:
+                    pass
+
+            # Live pywb CDX treats mid-string *keyword* as a literal prefix and returns 404;
+            # fetch lightweight HTTP-200 domain captures (fl=url, filter=status:200) and cache per domain.
+            if len(domain_hits) < 4:
+                await asyncio.sleep(0.4)
+                prefix_resp = await _cc_get_with_retry(
+                    client,
+                    cdx_api,
+                    params={
+                        "url": f"{domain}/*",
+                        "matchType": "domain",
+                        "output": "json",
+                        "limit": "100",
+                        "filter": "status:200",
+                        "fl": "url",
+                    },
+                    max_attempts=6,
+                )
+                if prefix_resp.status_code == 200:
+                    for u in parse_cc_cdx_lines(prefix_resp.text):
+                        if u not in seen_dom:
+                            seen_dom.add(u)
+                            domain_hits.append(u)
+                    had_server_outage = False
+                    if domain_hits:
+                        _CC_DOMAIN_CACHE[cache_key] = list(domain_hits)
+                elif prefix_resp.status_code >= 500:
+                    had_server_outage = True
+
+            if had_server_outage and not domain_hits:
+                raise SearchUnavailableError(
+                    f"Search unavailable: Common Crawl CDX index failed for domain {domain}."
+                )
+
+            ranked = _score_and_rank_cc_urls(domain_hits, keywords)
+            logger.info(
+                "commoncrawl domain=%s keywords=%s hits=%d",
+                domain,
+                keywords[:4],
+                len(ranked),
+            )
+            per_domain_urls.append(ranked[:max_candidates])
+
+    merged: list[str] = []
+    seen: set[str] = set()
+    max_len = max((len(lst) for lst in per_domain_urls), default=0)
+    for pos in range(max_len):
+        for lst in per_domain_urls:
+            if pos < len(lst):
+                u = lst[pos]
+                if u not in seen:
+                    seen.add(u)
+                    merged.append(u)
+                    if len(merged) >= max_candidates:
+                        return merged
+    return merged
+
+
+def _resolve_search_backend(cfg: Settings) -> str:
+    backend = cfg.search_backend
+    if backend == "commoncrawl":
+        return "commoncrawl"
+    if backend == "brave" or (backend == "" and cfg.search_api_key):
+        if not cfg.search_api_key:
+            raise SearchUnavailableError(
+                "Search unavailable: SCOUTRAG_SEARCH=brave requires SCOUTRAG_SEARCH_API_KEY to be set."
+            )
+        return "brave"
+    if backend in ("", "duckduckgo"):
+        return "duckduckgo"
+    raise SearchUnavailableError(
+        f"Search unavailable: unsupported SCOUTRAG_SEARCH={backend!r}. "
+        "Expected 'duckduckgo', 'commoncrawl', or 'brave'."
+    )
+
+
 async def search_candidate_urls(
     plan: ExplorationPlan,
     settings: Settings | None = None,
     *,
     per_query_limit: int = 6,
 ) -> list[str]:
-    """Run planned queries via Brave Search API (when SCOUTRAG_SEARCH_API_KEY is set) or DDG HTML."""
+    """Run planned queries against DuckDuckGo HTML (default), Common Crawl, or Brave Search."""
     cfg = settings or get_settings()
+    backend_name = _resolve_search_backend(cfg)
+
+    if backend_name == "commoncrawl":
+        return await _search_commoncrawl(plan, cfg)
+
     effective_queries: list[str] = []
     for q in plan.queries[:4]:
         if plan.target_domains:
@@ -368,8 +721,6 @@ async def search_candidate_urls(
         else:
             effective_queries.append(q)
 
-    use_brave = bool(cfg.search_api_key)
-    backend_name = "brave" if use_brave else "duckduckgo_html"
     logger.info("search backend=%s queries=%d", backend_name, len(effective_queries))
 
     per_query_urls: list[list[str]] = []
@@ -377,7 +728,7 @@ async def search_candidate_urls(
         for idx, query in enumerate(effective_queries):
             if idx > 0 and cfg.ddg_pause_s > 0:
                 await asyncio.sleep(cfg.ddg_pause_s)
-            if use_brave:
+            if backend_name == "brave":
                 urls = await _fetch_brave_query(
                     client,
                     cfg.brave_search_url,
