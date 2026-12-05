@@ -1,8 +1,13 @@
-"""Exploration planner + DuckDuckGo HTML search for ScoutRAG.
+"""Exploration planner + search backends (keyless DuckDuckGo HTML default + opt-in Brave API).
 
-Trade-off: Uses DuckDuckGo HTML (`html.duckduckgo.com/html/`) instead of a paid search API
-so ScoutRAG runs with zero search API keys or billing. This relies on standard HTTP parsing
-and polite pauses/backoff; we never implement anti-bot or CAPTCHA workarounds.
+Trade-offs:
+- Default (no key): DuckDuckGo HTML (`html.duckduckgo.com/html/`) keeps the core demo
+  100% keyless. If DDG returns HTTP 202 or a human-verification challenge, ScoutRAG stops
+  immediately (never retries, never falls back to another DDG endpoint, never bypasses)
+  and raises `SearchUnavailableError` so callers never mistake a search outage for an
+  unanswerable question.
+- Opt-in (`SCOUTRAG_SEARCH_API_KEY`): Brave Search API provides a sanctioned JSON endpoint
+  when a key is explicitly configured.
 """
 
 from __future__ import annotations
@@ -21,7 +26,6 @@ from scoutrag.coverage import CoverageResult
 from scoutrag.llm import LLMClient
 from scoutrag.logging_utils import logger
 
-DDG_HTML_URL = "https://html.duckduckgo.com/html/"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -45,6 +49,11 @@ _SKIP_EXTENSIONS = (
     ".exe",
     ".dmg",
 )
+
+
+class SearchUnavailableError(RuntimeError):
+    """Raised when the configured search backend is blocked, challenged, or unreachable."""
+
 
 PLANNER_SYSTEM_PROMPT = """You are ScoutRAG's web exploration planner.
 The local vector index has insufficient coverage to answer the user's question.
@@ -181,16 +190,15 @@ async def plan_exploration(
     )
 
 
-def _unwrap_ddg_url(href: str) -> str | None:
-    if not href:
+def _sanitize_candidate_url(raw_url: str, *, unwrap_ddg: bool = False) -> str | None:
+    if not raw_url:
         return None
-    href = href.strip()
+    href = raw_url.strip()
     if href.startswith("//"):
         href = "https:" + href
     parsed = urlparse(href)
 
-    # Unwrap DuckDuckGo redirect links like //duckduckgo.com/l/?uddg=https%3A%2F%2F...
-    if "duckduckgo.com" in parsed.netloc and parsed.path.startswith("/l/"):
+    if unwrap_ddg and "duckduckgo.com" in parsed.netloc and parsed.path.startswith("/l/"):
         qs = parse_qs(parsed.query)
         uddg = qs.get("uddg")
         if uddg:
@@ -201,12 +209,11 @@ def _unwrap_ddg_url(href: str) -> str | None:
 
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return None
-    if "duckduckgo.com" in parsed.netloc.lower():
+    if unwrap_ddg and "duckduckgo.com" in parsed.netloc.lower():
         return None
     if parsed.path.lower().endswith(_SKIP_EXTENSIONS):
         return None
 
-    # Drop fragment so identical pages with #anchors deduplicate cleanly.
     return urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, parsed.query, ""))
 
 
@@ -222,7 +229,7 @@ def parse_ddg_html(html: str, *, max_results: int = 10) -> list[str]:
             href = tag.get("href")
             if not isinstance(href, str):
                 continue
-            clean = _unwrap_ddg_url(href)
+            clean = _sanitize_candidate_url(href, unwrap_ddg=True)
             if clean and clean not in seen:
                 seen.add(clean)
                 urls.append(clean)
@@ -239,16 +246,18 @@ def _is_challenge_response(text: str) -> bool:
         ("anomaly" in lower and "challenge" in lower)
         or "confirm this search was made by a human" in lower
         or "bots use duckduckgo too" in lower
+        or "select all squares" in lower
     )
 
 
 async def _fetch_ddg_query(
     client: httpx.AsyncClient,
+    ddg_url: str,
     query: str,
     *,
     max_results: int = 8,
-) -> tuple[list[str], bool]:
-    """Return (urls, blocked_by_challenge) for a single DuckDuckGo HTML query."""
+) -> list[str]:
+    """Query DuckDuckGo HTML once; stop immediately on HTTP 202 or any anti-bot challenge."""
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -256,39 +265,91 @@ async def _fetch_ddg_query(
         "Referer": "https://html.duckduckgo.com/",
     }
 
-    # Polite single backoff retry only for transient 429/503; never retry or bypass CAPTCHA challenges.
-    for attempt in range(2):
-        try:
-            resp = await client.post(
-                DDG_HTML_URL,
-                data={"q": query, "kl": "us-en"},
-                headers=headers,
-                follow_redirects=True,
-            )
-        except httpx.HTTPError as exc:
-            logger.warning("DuckDuckGo request failed for %r: %s", query, exc)
-            return [], False
+    try:
+        resp = await client.post(
+            ddg_url,
+            data={"q": query, "kl": "us-en"},
+            headers=headers,
+            follow_redirects=True,
+        )
+    except httpx.HTTPError as exc:
+        raise SearchUnavailableError(
+            f"Search unavailable: DuckDuckGo HTML request failed ({type(exc).__name__})."
+        ) from exc
 
-        if _is_challenge_response(resp.text):
-            logger.warning(
-                "DuckDuckGo returned an anti-bot human-verification challenge (HTTP %d) for %r; stopping search.",
-                resp.status_code,
-                query,
-            )
-            return [], True
+    if resp.status_code == 202 or _is_challenge_response(resp.text):
+        raise SearchUnavailableError(
+            "Search unavailable: DuckDuckGo HTML returned an HTTP 202 / anti-bot verification challenge. "
+            "Set SCOUTRAG_SEARCH_API_KEY to use the opt-in Brave Search API or retry from an unchallenged network."
+        )
 
-        if resp.status_code == 200:
-            return parse_ddg_html(resp.text, max_results=max_results), False
+    if resp.status_code != 200:
+        raise SearchUnavailableError(
+            f"Search unavailable: DuckDuckGo HTML returned HTTP {resp.status_code}."
+        )
 
-        if resp.status_code in (429, 503) and attempt == 0:
-            logger.warning("DuckDuckGo HTTP %d for %r; pausing politely before one retry.", resp.status_code, query)
-            await asyncio.sleep(2.5)
+    return parse_ddg_html(resp.text, max_results=max_results)
+
+
+async def _fetch_brave_query(
+    client: httpx.AsyncClient,
+    brave_url: str,
+    api_key: str,
+    query: str,
+    *,
+    max_results: int = 8,
+) -> list[str]:
+    """Query the opt-in Brave Search API (`web.results[].url`)."""
+    headers = {
+        "Accept": "application/json",
+        "X-Subscription-Token": api_key,
+    }
+    params = {
+        "q": query,
+        "count": str(min(20, max(1, max_results))),
+    }
+    try:
+        resp = await client.get(brave_url, params=params, headers=headers)
+    except httpx.HTTPError as exc:
+        raise SearchUnavailableError(
+            f"Search unavailable: Brave Search API request failed ({type(exc).__name__})."
+        ) from exc
+
+    if resp.status_code in (401, 403):
+        raise SearchUnavailableError(
+            f"Search unavailable: Brave Search API rejected SCOUTRAG_SEARCH_API_KEY (HTTP {resp.status_code})."
+        )
+    if resp.status_code != 200:
+        raise SearchUnavailableError(
+            f"Search unavailable: Brave Search API returned HTTP {resp.status_code}."
+        )
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise SearchUnavailableError(
+            "Search unavailable: Brave Search API returned invalid JSON."
+        ) from exc
+
+    results = payload.get("web", {}).get("results", [])
+    if not isinstance(results, list):
+        return []
+
+    urls: list[str] = []
+    seen: set[str] = set()
+    for item in results:
+        if not isinstance(item, dict):
             continue
-
-        logger.warning("DuckDuckGo HTTP %d for %r; skipping query.", resp.status_code, query)
-        return [], False
-
-    return [], False
+        raw_url = item.get("url")
+        if not isinstance(raw_url, str):
+            continue
+        clean = _sanitize_candidate_url(raw_url, unwrap_ddg=False)
+        if clean and clean not in seen:
+            seen.add(clean)
+            urls.append(clean)
+            if len(urls) >= max_results:
+                break
+    return urls
 
 
 async def search_candidate_urls(
@@ -297,7 +358,7 @@ async def search_candidate_urls(
     *,
     per_query_limit: int = 6,
 ) -> list[str]:
-    """Search DuckDuckGo HTML for each planned query and interleave URLs round-robin."""
+    """Run planned queries via Brave Search API (when SCOUTRAG_SEARCH_API_KEY is set) or DDG HTML."""
     cfg = settings or get_settings()
     effective_queries: list[str] = []
     for q in plan.queries[:4]:
@@ -307,16 +368,32 @@ async def search_candidate_urls(
         else:
             effective_queries.append(q)
 
+    use_brave = bool(cfg.search_api_key)
+    backend_name = "brave" if use_brave else "duckduckgo_html"
+    logger.info("search backend=%s queries=%d", backend_name, len(effective_queries))
+
     per_query_urls: list[list[str]] = []
     async with httpx.AsyncClient(timeout=15.0) as client:
         for idx, query in enumerate(effective_queries):
             if idx > 0 and cfg.ddg_pause_s > 0:
                 await asyncio.sleep(cfg.ddg_pause_s)
-            urls, blocked = await _fetch_ddg_query(client, query, max_results=per_query_limit)
-            logger.info("ddg query=%r hits=%d blocked=%s", query, len(urls), blocked)
+            if use_brave:
+                urls = await _fetch_brave_query(
+                    client,
+                    cfg.brave_search_url,
+                    cfg.search_api_key,
+                    query,
+                    max_results=per_query_limit,
+                )
+            else:
+                urls = await _fetch_ddg_query(
+                    client,
+                    cfg.ddg_html_url,
+                    query,
+                    max_results=per_query_limit,
+                )
+            logger.info("search backend=%s query=%r hits=%d", backend_name, query, len(urls))
             per_query_urls.append(urls)
-            if blocked:
-                break
 
     # Interleave round-robin so every query contributes to the bounded fetch budget.
     merged: list[str] = []

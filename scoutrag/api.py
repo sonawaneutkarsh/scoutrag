@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from scoutrag.config import Settings, get_settings
 from scoutrag.llm import LLMConfigError, LLMRequestError
 from scoutrag.pipeline import ScoutRAGAgent
+from scoutrag.planner import SearchUnavailableError
 
 UI_PATH = Path(__file__).resolve().parent.parent / "ui" / "index.html"
 
@@ -66,6 +67,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except LLMConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except SearchUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except LLMRequestError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 

@@ -13,6 +13,7 @@ import uvicorn
 from scoutrag.indexer import VectorIndex
 from scoutrag.llm import LLMConfigError, LLMRequestError
 from scoutrag.pipeline import ScoutRAGAgent
+from scoutrag.planner import SearchUnavailableError
 
 
 async def _run_ask(question: str) -> dict:
@@ -84,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ask":
         try:
             result = asyncio.run(_run_ask(args.question))
-        except (LLMConfigError, LLMRequestError, ValueError) as exc:
+        except (LLMConfigError, LLMRequestError, SearchUnavailableError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
         if args.json:

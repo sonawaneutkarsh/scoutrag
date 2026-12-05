@@ -313,3 +313,183 @@ def test_local_end_to_end_with_real_ollama_and_playwright(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_ddg_202_and_challenge_surface_search_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """When DDG HTML returns HTTP 202 or a challenge page, planner stops immediately (0 retries,
+    0 DDG fallback calls) and both API (503) and CLI (exit 1) surface 'Search unavailable'."""
+    ddg_requests: list[str] = []
+    mode = {"response": "202"}
+
+    class DDGStubHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            ddg_requests.append(self.path)
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 0:
+                self.rfile.read(length)
+            if mode["response"] == "202":
+                body = b"<html><body>Challenge required</body></html>"
+                self.send_response(202)
+            else:
+                body = (
+                    b"<html><body>Unfortunately, bots use DuckDuckGo too. "
+                    b"Please complete the following challenge to confirm this search was made by a human."
+                    b"</body></html>"
+                )
+                self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), DDGStubHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("SCOUTRAG_LLM", raising=False)
+        monkeypatch.delenv("SCOUTRAG_SEARCH_API_KEY", raising=False)
+        monkeypatch.setenv("SCOUTRAG_DATA_DIR", str(tmp_path))
+        monkeypatch.setenv("SCOUTRAG_DB_PATH", str(tmp_path / "scoutrag.db"))
+        monkeypatch.setenv("SCOUTRAG_LOG_PATH", str(tmp_path / "queries.jsonl"))
+        monkeypatch.setenv("SCOUTRAG_DDG_URL", f"http://127.0.0.1:{port}/html/")
+
+        # Case 1: HTTP 202 -> API returns 503 with 'Search unavailable', 1 request total (no retry).
+        with TestClient(create_app(get_settings())) as client:
+            resp = client.post("/ask", json={"question": "What port does ZephyrDB use?"})
+            assert resp.status_code == 503
+            detail = resp.json()["detail"]
+            assert "search unavailable" in detail.lower()
+            assert NOT_FOUND_ANSWER not in detail
+            assert len(ddg_requests) == 1
+
+            # CLI also surfaces 'Search unavailable' and exits 1.
+            ddg_requests.clear()
+            exit_code = cli_main(["ask", "What port does ZephyrDB use?"])
+            captured = capsys.readouterr()
+            assert exit_code == 1
+            assert "search unavailable" in captured.err.lower()
+            assert NOT_FOUND_ANSWER not in captured.err
+            assert len(ddg_requests) == 1
+
+            # Case 2: HTTP 200 containing challenge text -> stops on first request, returns 503.
+            ddg_requests.clear()
+            mode["response"] = "challenge_200"
+            resp2 = client.post("/ask", json={"question": "What port does ZephyrDB use?"})
+            assert resp2.status_code == 503
+            assert "search unavailable" in resp2.json()["detail"].lower()
+            assert len(ddg_requests) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_brave_search_opt_in_with_local_stub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opt-in Brave Search API runs when SCOUTRAG_SEARCH_API_KEY is set and never touches DDG."""
+    brave_tokens_seen: list[str] = []
+
+    class BraveAndDocStubHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path.startswith("/res/v1/web/search"):
+                token = self.headers.get("X-Subscription-Token", "")
+                brave_tokens_seen.append(token)
+                if token != "valid-brave-key":
+                    body = b'{"error": "unauthorized"}'
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                port = self.server.server_address[1]
+                payload = json.dumps(
+                    {
+                        "web": {
+                            "results": [
+                                {"title": "NovaDB Docs", "url": f"http://127.0.0.1:{port}/novadb"}
+                            ]
+                        }
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            if self.path == "/robots.txt":
+                body = b"User-agent: *\nAllow: /\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if self.path == "/novadb":
+                body = (
+                    b"<html><head><title>NovaDB</title></head><body><main>"
+                    b"<h1>NovaDB</h1><p>NovaDB listens on port 9182 by default and stores .nvec files.</p>"
+                    b"</main></body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BraveAndDocStubHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("SCOUTRAG_LLM", raising=False)
+        monkeypatch.setenv("SCOUTRAG_DATA_DIR", str(tmp_path))
+        monkeypatch.setenv("SCOUTRAG_DB_PATH", str(tmp_path / "scoutrag.db"))
+        monkeypatch.setenv("SCOUTRAG_LOG_PATH", str(tmp_path / "queries.jsonl"))
+        monkeypatch.setenv("SCOUTRAG_BRAVE_URL", f"http://127.0.0.1:{port}/res/v1/web/search")
+        # Point DDG to an unreachable port to prove Brave path never touches DDG.
+        monkeypatch.setenv("SCOUTRAG_DDG_URL", "http://127.0.0.1:9/html/")
+
+        monkeypatch.setenv("SCOUTRAG_SEARCH_API_KEY", "valid-brave-key")
+        with TestClient(create_app(get_settings())) as client:
+            resp = client.post("/ask", json={"question": "What default port does NovaDB listen on?"})
+            assert resp.status_code == 200, resp.text
+            data = resp.json()
+            assert data["route"] == "fetched"
+            assert "9182" in data["answer"]
+            assert len(data["citations"]) >= 1
+            assert brave_tokens_seen and all(t == "valid-brave-key" for t in brave_tokens_seen)
+
+        # Invalid Brave key -> 503 Search unavailable without leaking the secret token.
+        monkeypatch.setenv("SCOUTRAG_SEARCH_API_KEY", "bad-secret-token")
+        with TestClient(create_app(get_settings())) as client:
+            client.delete("/index")
+            err_resp = client.post("/ask", json={"question": "What default port does NovaDB listen on?"})
+            assert err_resp.status_code == 503
+            detail = err_resp.json()["detail"]
+            assert "search unavailable" in detail.lower()
+            assert "bad-secret-token" not in detail
+    finally:
+        server.shutdown()
+        server.server_close()
