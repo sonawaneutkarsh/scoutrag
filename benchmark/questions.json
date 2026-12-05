@@ -1,0 +1,116 @@
+{
+  "sites": [
+    "https://www.python-httpx.org",
+    "https://alexgarcia.xyz/sqlite-vec",
+    "https://flask.palletsprojects.com"
+  ],
+  "questions": [
+    {
+      "id": "httpx_default_timeout",
+      "site": "https://www.python-httpx.org",
+      "question": "What is the default timeout duration in Python HTTPX before raising a TimeoutException?",
+      "expected_answer": "5 seconds of network inactivity (HTTPX raises a TimeoutException after 5 seconds by default).",
+      "expected_all": ["5"],
+      "expected_any": ["second", "5s", "TimeoutException"],
+      "source_url": "https://www.python-httpx.org/advanced/timeouts/"
+    },
+    {
+      "id": "httpx_timeout_types",
+      "site": "https://www.python-httpx.org",
+      "question": "What are the four types of timeouts configurable in Python HTTPX?",
+      "expected_answer": "connect, read, write, and pool timeouts.",
+      "expected_all": ["connect", "read", "write", "pool"],
+      "expected_any": [],
+      "source_url": "https://www.python-httpx.org/advanced/timeouts/"
+    },
+    {
+      "id": "httpx_async_client",
+      "site": "https://www.python-httpx.org",
+      "question": "Which client class does Python HTTPX provide for making asynchronous HTTP requests?",
+      "expected_answer": "AsyncClient (httpx.AsyncClient).",
+      "expected_all": ["AsyncClient"],
+      "expected_any": [],
+      "source_url": "https://www.python-httpx.org/async/"
+    },
+    {
+      "id": "httpx_disable_timeout",
+      "site": "https://www.python-httpx.org",
+      "question": "How do you disable timeouts for an individual request in Python HTTPX?",
+      "expected_answer": "Pass timeout=None to the request (or to httpx.Client).",
+      "expected_all": ["None"],
+      "expected_any": ["timeout=None", "timeout"],
+      "source_url": "https://www.python-httpx.org/advanced/timeouts/"
+    },
+    {
+      "id": "sqlite_vec_load",
+      "site": "https://alexgarcia.xyz/sqlite-vec",
+      "question": "In Python, which function loads sqlite-vec SQL functions into a sqlite3 connection?",
+      "expected_answer": "sqlite_vec.load() (after calling enable_load_extension(True)).",
+      "expected_all": ["load"],
+      "expected_any": ["sqlite_vec.load", "enable_load_extension"],
+      "source_url": "https://alexgarcia.xyz/sqlite-vec/python.html"
+    },
+    {
+      "id": "sqlite_vec_serialize",
+      "site": "https://alexgarcia.xyz/sqlite-vec",
+      "question": "Which helper function in sqlite-vec Python converts a list of floats into the compact BLOB format?",
+      "expected_answer": "serialize_float32() (which internally calls struct.pack()).",
+      "expected_all": ["serialize_float32"],
+      "expected_any": [],
+      "source_url": "https://alexgarcia.xyz/sqlite-vec/python.html"
+    },
+    {
+      "id": "sqlite_vec_types",
+      "site": "https://alexgarcia.xyz/sqlite-vec",
+      "question": "What are the three vector element types supported by sqlite-vec constructor functions?",
+      "expected_answer": "float32, int8, and bit.",
+      "expected_all": ["float32", "int8", "bit"],
+      "expected_any": [],
+      "source_url": "https://alexgarcia.xyz/sqlite-vec/api-reference.html"
+    },
+    {
+      "id": "flask_default_port",
+      "site": "https://flask.palletsprojects.com",
+      "question": "What local host and port does Flask's built-in `flask run` server listen on by default?",
+      "expected_answer": "127.0.0.1 on port 5000 (http://127.0.0.1:5000).",
+      "expected_all": ["5000"],
+      "expected_any": ["127.0.0.1", "localhost"],
+      "source_url": "https://flask.palletsprojects.com/en/stable/quickstart/"
+    },
+    {
+      "id": "flask_avoid_filename",
+      "site": "https://flask.palletsprojects.com",
+      "question": "Why does the Flask quickstart warn against naming your application file flask.py?",
+      "expected_answer": "Because naming the file flask.py conflicts with Flask itself when importing.",
+      "expected_all": [],
+      "expected_any": ["conflict", "conflicts", "Flask itself"],
+      "source_url": "https://flask.palletsprojects.com/en/stable/quickstart/"
+    },
+    {
+      "id": "flask_auto_discovery",
+      "site": "https://flask.palletsprojects.com",
+      "question": "Which two filenames does Flask automatically discover without passing `--app` to `flask run`?",
+      "expected_answer": "app.py and wsgi.py.",
+      "expected_all": ["app.py", "wsgi.py"],
+      "expected_any": [],
+      "source_url": "https://flask.palletsprojects.com/en/stable/quickstart/"
+    }
+  ],
+  "unanswerable": [
+    {
+      "id": "unanswerable_1",
+      "question": "What is the monthly license price of Python HTTPX Quantum Enterprise Cloud announced in 2029?",
+      "expected_answer": "I could not find that in the sources I fetched."
+    },
+    {
+      "id": "unanswerable_2",
+      "question": "Which team won the sqlite-vec Global Benchmark Trophy in December 2031?",
+      "expected_answer": "I could not find that in the sources I fetched."
+    },
+    {
+      "id": "unanswerable_3",
+      "question": "What arguments does Flask's `app.quantum_route()` method accept?",
+      "expected_answer": "I could not find that in the sources I fetched."
+    }
+  ]
+}

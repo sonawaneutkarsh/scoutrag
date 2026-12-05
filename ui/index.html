@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScoutRAG — Active-Exploration RAG</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+  <div class="max-w-5xl mx-auto px-4 py-8">
+    <!-- Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-slate-800">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 font-bold text-white text-sm">SR</span>
+          <h1 class="text-2xl font-bold tracking-tight text-white">ScoutRAG</h1>
+          <span class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Local-First</span>
+        </div>
+        <p class="text-sm text-slate-400 mt-1">No index? Go fetch one. Never answer from nothing.</p>
+      </div>
+
+      <nav class="flex items-center gap-2">
+        <button id="tab-ask" onclick="switchTab('ask')"
+          class="px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white transition">
+          Ask
+        </button>
+        <button id="tab-index" onclick="switchTab('index')"
+          class="px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition flex items-center gap-2">
+          <span>Index</span>
+          <span id="nav-source-count" class="text-xs px-1.5 py-0.5 rounded bg-slate-700 text-slate-200">0</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- ASK VIEW -->
+    <main id="view-ask" class="mt-6 space-y-6">
+      <form id="ask-form" class="bg-slate-900 border border-slate-800 rounded-xl p-4 shadow-lg">
+        <label for="question-input" class="block text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2">
+          Ask a question
+        </label>
+        <div class="flex flex-col sm:flex-row gap-3">
+          <input id="question-input" type="text" required
+            placeholder="e.g. How do you configure timeouts in Python HTTPX?"
+            class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-4 py-3 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <button id="ask-submit" type="submit"
+            class="px-6 py-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 font-semibold text-white transition whitespace-nowrap">
+            Ask ScoutRAG
+          </button>
+        </div>
+      </form>
+
+      <!-- Loading state -->
+      <div id="ask-loading" class="hidden bg-slate-900 border border-indigo-500/40 rounded-xl p-5">
+        <div class="flex items-center gap-3">
+          <div class="h-5 w-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
+          <div>
+            <p class="text-sm font-medium text-indigo-200">Running active exploration pipeline...</p>
+            <p class="text-xs text-slate-400 mt-0.5">Checking local index coverage → planning queries → fetching live pages with Playwright → synthesizing cited answer.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Error box -->
+      <div id="ask-error" class="hidden bg-rose-950/60 border border-rose-700 rounded-xl p-4 text-sm text-rose-200"></div>
+
+      <!-- Result Panel -->
+      <section id="ask-result" class="hidden space-y-5">
+        <!-- Verdict & Coverage Bar -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div class="flex items-center gap-3">
+            <span class="text-xs uppercase tracking-wider text-slate-400">Coverage Verdict</span>
+            <span id="verdict-badge" class="px-3 py-1 rounded-full text-xs font-bold tracking-wide"></span>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 text-xs text-slate-300 font-mono">
+            <span>hits: <strong id="cov-hits" class="text-white">0</strong></span>
+            <span>best_similarity: <strong id="cov-sim" class="text-white">0.0000</strong></span>
+            <span>latency: <strong id="cov-latency" class="text-white">0 ms</strong></span>
+          </div>
+        </div>
+
+        <!-- Planner Queries (if explored) -->
+        <div id="queries-panel" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <h2 class="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2.5">Planner Queries</h2>
+          <div id="queries-list" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <!-- Fetched Pages (if any) -->
+        <div id="fetched-panel" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <h2 class="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2.5">
+            Pages Fetched (<span id="fetched-count">0</span> / 8 max)
+          </h2>
+          <ul id="fetched-list" class="space-y-1.5 text-sm"></ul>
+        </div>
+
+        <!-- Answer -->
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <h2 class="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-3">Answer</h2>
+          <div id="answer-text" class="text-slate-100 leading-relaxed whitespace-pre-wrap text-base"></div>
+        </div>
+
+        <!-- Citations -->
+        <div id="citations-panel" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <h2 class="text-xs uppercase tracking-wider text-slate-400 font-semibold mb-2.5">Verified Citations</h2>
+          <ul id="citations-list" class="space-y-1.5 text-sm"></ul>
+        </div>
+      </section>
+    </main>
+
+    <!-- INDEX VIEW -->
+    <section id="view-index" class="hidden mt-6 space-y-5">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div class="text-xs uppercase tracking-wider text-slate-400">Indexed Sources</div>
+          <div id="idx-total-sources" class="text-2xl font-bold text-white mt-1">0</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div class="text-xs uppercase tracking-wider text-slate-400">Total Chunks</div>
+          <div id="idx-total-chunks" class="text-2xl font-bold text-white mt-1">0</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div class="text-xs uppercase tracking-wider text-slate-400">Stale Chunks (&gt;7d)</div>
+          <div id="idx-stale-count" class="text-2xl font-bold text-amber-400 mt-1">0</div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold text-slate-300">Indexed Pages</h2>
+        <div class="flex items-center gap-2">
+          <button onclick="loadIndex()"
+            class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition">
+            Refresh
+          </button>
+          <button onclick="clearIndex()"
+            class="px-3 py-1.5 rounded-lg bg-rose-900/70 hover:bg-rose-800 text-xs font-medium text-rose-100 border border-rose-700 transition">
+            Clear Index
+          </button>
+        </div>
+      </div>
+
+      <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
+              <tr>
+                <th class="px-4 py-3">Source URL</th>
+                <th class="px-4 py-3">Chunks</th>
+                <th class="px-4 py-3">Status</th>
+                <th class="px-4 py-3">Fetched At</th>
+                <th class="px-4 py-3">Freshness</th>
+              </tr>
+            </thead>
+            <tbody id="index-table-body" class="divide-y divide-slate-800">
+              <tr>
+                <td colspan="5" class="px-4 py-8 text-center text-slate-500">Index is empty.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function switchTab(tab) {
+      const isAsk = tab === "ask";
+      document.getElementById("view-ask").classList.toggle("hidden", !isAsk);
+      document.getElementById("view-index").classList.toggle("hidden", isAsk);
+      document.getElementById("tab-ask").className = isAsk
+        ? "px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white transition"
+        : "px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition";
+      document.getElementById("tab-index").className = !isAsk
+        ? "px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white transition flex items-center gap-2"
+        : "px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition flex items-center gap-2";
+      if (!isAsk) loadIndex();
+    }
+
+    function renderAnswerWithCitations(answerText, citations) {
+      const urlByN = new Map((citations || []).map(c => [String(c.n), c.url]));
+      const escaped = escapeHtml(answerText);
+      return escaped.replace(/\[(\d+)\]/g, (_, n) => {
+        const url = urlByN.get(n);
+        if (!url) return `[${n}]`;
+        return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" ` +
+          `class="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/40 font-mono text-xs font-semibold align-baseline">[${n}]</a>`;
+      });
+    }
+
+    function renderVerdictBadge(route) {
+      const badge = document.getElementById("verdict-badge");
+      if (route === "index") {
+        badge.textContent = "INDEX";
+        badge.className = "px-3 py-1 rounded-full text-xs font-bold tracking-wide bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+      } else if (route === "fetched") {
+        badge.textContent = "FETCHED";
+        badge.className = "px-3 py-1 rounded-full text-xs font-bold tracking-wide bg-indigo-500/20 text-indigo-300 border border-indigo-500/40";
+      } else {
+        badge.textContent = "NOT FOUND";
+        badge.className = "px-3 py-1 rounded-full text-xs font-bold tracking-wide bg-amber-500/20 text-amber-300 border border-amber-500/40";
+      }
+    }
+
+    async function loadIndex() {
+      try {
+        const res = await fetch("/index");
+        const data = await res.json();
+        document.getElementById("nav-source-count").textContent = data.total_sources;
+        document.getElementById("idx-total-sources").textContent = data.total_sources;
+        document.getElementById("idx-total-chunks").textContent = data.total_chunks;
+        document.getElementById("idx-stale-count").textContent = data.stale_count;
+
+        const tbody = document.getElementById("index-table-body");
+        if (!data.sources || data.sources.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="5" class="px-4 py-8 text-center text-slate-500">Index is empty.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = data.sources.map(src => {
+          const freshBadge = src.stale
+            ? '<span class="px-2 py-0.5 rounded text-xs bg-amber-500/20 text-amber-300 border border-amber-500/30">Stale</span>'
+            : '<span class="px-2 py-0.5 rounded text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Fresh</span>';
+          const ts = new Date(src.fetched_at).toLocaleString();
+          return `
+            <tr class="hover:bg-slate-800/40">
+              <td class="px-4 py-3 max-w-md truncate">
+                <a href="${escapeHtml(src.url)}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:underline font-mono text-xs">${escapeHtml(src.url)}</a>
+                ${src.title ? `<div class="text-xs text-slate-400 truncate mt-0.5">${escapeHtml(src.title)}</div>` : ""}
+              </td>
+              <td class="px-4 py-3 font-mono text-slate-200">${src.chunk_count}</td>
+              <td class="px-4 py-3 font-mono text-slate-300">${src.status}</td>
+              <td class="px-4 py-3 text-xs text-slate-400">${escapeHtml(ts)}</td>
+              <td class="px-4 py-3">${freshBadge}</td>
+            </tr>
+          `;
+        }).join("");
+      } catch (err) {
+        console.error("Failed loading index:", err);
+      }
+    }
+
+    async function clearIndex() {
+      await fetch("/index", { method: "DELETE" });
+      await loadIndex();
+    }
+
+    document.getElementById("ask-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("question-input");
+      const btn = document.getElementById("ask-submit");
+      const question = input.value.trim();
+      if (!question) return;
+
+      document.getElementById("ask-loading").classList.remove("hidden");
+      document.getElementById("ask-error").classList.add("hidden");
+      document.getElementById("ask-result").classList.add("hidden");
+      btn.disabled = true;
+
+      try {
+        const res = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+
+        renderVerdictBadge(data.route);
+        document.getElementById("cov-hits").textContent = data.coverage.hits;
+        document.getElementById("cov-sim").textContent = Number(data.coverage.best_similarity).toFixed(4);
+        document.getElementById("cov-latency").textContent = `${data.latency_ms} ms`;
+
+        const qPanel = document.getElementById("queries-panel");
+        const qList = document.getElementById("queries-list");
+        if (data.queries && data.queries.length > 0) {
+          qPanel.classList.remove("hidden");
+          qList.innerHTML = data.queries
+            .map(q => `<span class="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 font-mono">${escapeHtml(q)}</span>`)
+            .join("");
+        } else {
+          qPanel.classList.add("hidden");
+        }
+
+        const fPanel = document.getElementById("fetched-panel");
+        const fList = document.getElementById("fetched-list");
+        if (data.fetched_pages && data.fetched_pages.length > 0) {
+          fPanel.classList.remove("hidden");
+          document.getElementById("fetched-count").textContent = data.fetched_pages.length;
+          fList.innerHTML = data.fetched_pages.map(p => {
+            const ok = p.status >= 200 && p.status < 400;
+            const statusCls = ok ? "text-emerald-300 bg-emerald-500/15" : "text-rose-300 bg-rose-500/15";
+            return `
+              <li class="flex items-center gap-2.5">
+                <span class="px-1.5 py-0.5 rounded font-mono text-xs ${statusCls}">${p.status}</span>
+                <a href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:underline font-mono text-xs truncate">${escapeHtml(p.url)}</a>
+              </li>
+            `;
+          }).join("");
+        } else {
+          fPanel.classList.add("hidden");
+        }
+
+        document.getElementById("answer-text").innerHTML = renderAnswerWithCitations(data.answer, data.citations);
+
+        const cPanel = document.getElementById("citations-panel");
+        const cList = document.getElementById("citations-list");
+        if (data.citations && data.citations.length > 0) {
+          cPanel.classList.remove("hidden");
+          cList.innerHTML = data.citations.map(c => `
+            <li class="flex items-center gap-2">
+              <span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-mono text-xs font-semibold">[${c.n}]</span>
+              <a href="${escapeHtml(c.url)}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:underline font-mono text-xs truncate">${escapeHtml(c.url)}</a>
+            </li>
+          `).join("");
+        } else {
+          cPanel.classList.add("hidden");
+        }
+
+        document.getElementById("ask-result").classList.remove("hidden");
+        loadIndex();
+      } catch (err) {
+        const errBox = document.getElementById("ask-error");
+        errBox.textContent = `Request failed: ${err.message}`;
+        errBox.classList.remove("hidden");
+      } finally {
+        document.getElementById("ask-loading").classList.add("hidden");
+        btn.disabled = false;
+      }
+    });
+
+    loadIndex();
+  </script>
+</body>
+</html>

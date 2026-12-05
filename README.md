@@ -1,0 +1,99 @@
+# ScoutRAG
+
+**Active-exploration RAG agent that refuses to answer from an empty or thin index.**
+
+When a question arrives, ScoutRAG checks what its local vector index actually covers. If coverage is thin or empty, it does **not** hallucinate from model weights—it plans search queries, searches DuckDuckGo HTML, fetches live web pages politely with headless Playwright, chunks and embeds them locally into `sqlite-vec`, and synthesizes a grounded answer where every factual claim cites a page actually fetched in SQLite. If the fetched pages don't contain the answer, it replies `"I could not find that in the sources I fetched."` with zero citations.
+
+---
+
+## Architecture & Deliberate Trade-offs
+
+| Layer | Choice | Why (1-week solo developer tool) |
+|---|---|---|
+| **Embeddings** | `sentence-transformers/all-MiniLM-L6-v2` (CPU) | Zero API keys, zero network latency per chunk, reproducible locally. |
+| **Chunking** | **~256 tokens / 50-token overlap** | *Deliberate deviation from ~500 tokens:* `all-MiniLM-L6-v2` silently truncates inputs past 256 wordpiece tokens. Sizing chunks to ~256 tokens ensures 100% of every chunk is represented in its embedding, while top-5 retrieval still provides ~1,250 tokens of synthesis context. |
+| **Vector Store** | `sqlite-vec` | Single inspectable local SQLite file (`~/.scoutrag/scoutrag.db`) alongside source metadata and fetch timestamps—no separate vector DB server. |
+| **Search** | DuckDuckGo HTML (`html.duckduckgo.com/html/`) | Zero paid search APIs or keys required; polite pause/backoff between queries with zero anti-bot bypasses. |
+| **Fetcher** | Headless Playwright (Chromium) | Handles JS-rendered docs; hard-capped at 8 pages/question, 15s timeout/page, 1s per-host gap, `robots.txt` enforced, stops host on HTTP `429`. |
+| **LLM (Default)** | Local Ollama (`qwen2.5:7b`) | Runs 100% locally with no API keys set. |
+| **LLM (Opt-in)** | Gemini API (`SCOUTRAG_LLM=gemini` + `GEMINI_API_KEY`) | Strictly opt-in only. Even if `GEMINI_API_KEY` is in your shell, Ollama stays active unless `SCOUTRAG_LLM=gemini` is explicitly set. Setting the flag without a key fails loudly instead of falling back. |
+
+### Pipeline Flow
+1. **Coverage Gate (`scoutrag/coverage.py`):** Embeds the question, retrieves top-10 non-stale chunks, counts `hits` (`similarity >= 0.35`) and `best_similarity`. Routes to `INDEX` only if `hits >= 3` and `best_similarity >= 0.45`; otherwise `EXPLORE`.
+2. **Exploration Planner (`scoutrag/planner.py`):** One LLM call generates 2–4 search queries (hard-capped at 4), optional `target_domains` (only if named in the question), and `stop_if`, then queries DuckDuckGo HTML and interleaves URLs round-robin.
+3. **Polite Fetcher (`scoutrag/fetcher.py`):** Checks `robots.txt` per host, enforces ≥1s gap per host, aborts a host on `429`, fetches up to 8 pages (`15s` timeout), and strips nav/ads/scripts/chrome.
+4. **Indexer (`scoutrag/indexer.py`):** Deduplicates chunks by `(url, sha256)`, refreshes timestamps on re-fetch without duplicating vectors, and excludes chunks older than 7 days (`stale_count` exposed in API & UI).
+5. **Answerer (`scoutrag/answerer.py`):** Retrieves top-5 non-stale chunks, runs one strictly grounded LLM call, programmatically verifies every `[n]` citation against `sources` in SQLite, and forces exact refusal if no verified citation exists.
+6. **Observability (`scoutrag/logging_utils.py`):** Appends 1 JSON line per question to `~/.scoutrag/queries.jsonl`.
+
+---
+
+## Setup
+
+### 1. Python environment & package
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+### 2. Playwright Chromium
+```bash
+playwright install chromium
+```
+
+### 3. Local LLM via Ollama (`qwen2.5:7b`)
+```bash
+brew install ollama
+ollama serve &
+ollama pull qwen2.5:7b
+```
+
+---
+
+## Usage
+
+### Web UI & API Server
+```bash
+scoutrag serve
+# Open http://127.0.0.1:8000
+```
+
+Endpoints:
+- `POST /ask` — `{"question": "..."}` → `{"answer", "route", "coverage", "fetched_pages", "citations", "latency_ms", "queries"}`
+- `GET /index` — indexed sources, chunk counts, fetch times, and `stale_count`
+- `DELETE /index` — clear the local index
+
+### CLI
+```bash
+scoutrag ask "How do you configure timeouts in Python HTTPX?"
+scoutrag index --list
+scoutrag index --clear
+```
+
+### Opt-in Gemini Backend
+Ollama (`qwen2.5:7b`) is always the default—even if `GEMINI_API_KEY` is exported. To opt in to Gemini:
+```bash
+export SCOUTRAG_LLM=gemini
+export GEMINI_API_KEY="your-key-here"
+scoutrag ask "Your question"
+```
+If `SCOUTRAG_LLM=gemini` is set without `GEMINI_API_KEY`, ScoutRAG exits with a clear configuration error instead of falling back silently.
+
+### Configuration Environment Variables
+- `SCOUTRAG_DATA_DIR` (default: `~/.scoutrag`)
+- `SCOUTRAG_DB_PATH` (default: `~/.scoutrag/scoutrag.db`)
+- `SCOUTRAG_LOG_PATH` (default: `~/.scoutrag/queries.jsonl`)
+- `SCOUTRAG_LLM` (unset or `ollama` by default; `gemini` opt-in)
+- `SCOUTRAG_OLLAMA_URL` (default: `http://localhost:11434`)
+- `SCOUTRAG_OLLAMA_MODEL` (default: `qwen2.5:7b`)
+- `SCOUTRAG_GEMINI_MODEL` (default: `gemini-2.5-flash`)
+
+---
+
+## Running Tests
+```bash
+pytest
+```
+
+See [demo/script.md](demo/script.md) for the ~2-minute walkthrough.
