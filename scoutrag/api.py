@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
+from importlib import resources
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from scoutrag.config import Settings, get_settings
@@ -15,7 +15,16 @@ from scoutrag.llm import LLMConfigError, LLMRequestError
 from scoutrag.pipeline import ScoutRAGAgent
 from scoutrag.planner import SearchUnavailableError
 
-UI_PATH = Path(__file__).resolve().parent.parent / "ui" / "index.html"
+
+def _load_ui_html() -> str:
+    try:
+        return (
+            resources.files("scoutrag")
+            .joinpath("ui", "index.html")
+            .read_text(encoding="utf-8")
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="scoutrag/ui/index.html not found") from exc
 
 
 class AskRequest(BaseModel):
@@ -35,7 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app_instance = FastAPI(
         title="ScoutRAG",
         description="Active-exploration RAG agent that fetches live sources when coverage is thin.",
-        version="0.1.0",
+        version="0.1.1",
         lifespan=lifespan,
     )
 
@@ -49,10 +58,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app_instance.get("/")
     @app_instance.get("/ui")
     @app_instance.get("/ui/index.html")
-    async def serve_ui() -> FileResponse:
-        if not UI_PATH.exists():
-            raise HTTPException(status_code=404, detail="ui/index.html not found")
-        return FileResponse(UI_PATH, media_type="text/html")
+    async def serve_ui() -> HTMLResponse:
+        return HTMLResponse(content=_load_ui_html())
 
     @app_instance.get("/health")
     async def health() -> dict[str, str]:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scoutrag"
-version = "0.1.0"
+version = "0.1.1"
 description = "Active-exploration RAG agent that fetches, indexes, and cites live web sources instead of answering from an empty index."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -26,11 +26,18 @@ dev = [
     "pytest>=8.0.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/sonawaneutkarsh/scoutrag"
+Repository = "https://github.com/sonawaneutkarsh/scoutrag"
+
 [project.scripts]
 scoutrag = "scoutrag.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["scoutrag*"]
+
+[tool.setuptools.package-data]
+scoutrag = ["ui/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
