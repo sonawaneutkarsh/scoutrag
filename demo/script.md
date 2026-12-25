@@ -6,7 +6,7 @@ Target runtime: ~2 minutes. Works with **no API key set** (`SCOUTRAG_LLM` unset,
 
 ## 0:00–0:20 — Setup
 
-> "RAG agents fail silently when the vector DB is empty. They retrieve zero chunks and answer from their own head anyway—with made-up confidence. Watch ScoutRAG refuse to do that."
+> "We're starting with an empty index. Watch ScoutRAG search for documentation and build an index as it goes."
 
 - Show terminal with no API keys active:
   ```bash
@@ -33,7 +33,7 @@ Target runtime: ~2 minutes. Works with **no API key set** (`SCOUTRAG_LLM` unset,
 ## 1:00–1:40 — The Cited Answer & Index Reuse
 
 - Show the **FETCHED** verdict badge (`hits: 0`, `best_similarity: 0.0000`).
-- Read the synthesized answer: every factual claim carries inline `[1]`, `[2]` citations linked directly to the live documentation pages ScoutRAG just fetched and verified against the local SQLite database.
+- Open an inline citation such as `[1]`. ScoutRAG checks that it points to a retrieved excerpt with an indexed URL. Compare the answer with the page yourself to see which claims it supports.
 - Switch briefly to the **Index** tab to show those pages are now persisted locally with chunk counts and fetch timestamps.
 - Switch back to **Ask** and submit a closely related follow-up:
   > *"How do you disable timeouts or set separate connect and read timeouts in HTTPX?"*
@@ -46,4 +46,4 @@ Target runtime: ~2 minutes. Works with **no API key set** (`SCOUTRAG_LLM` unset,
 
 ## 1:40–2:00 — Punchline
 
-> "Ask about something it couldn't possibly know—say a made-up feature—and ScoutRAG says *'I could not find that in the sources I fetched.'* with zero citations. No index? Go get one. Never answer from nothing."
+> "If no valid citation remains, ScoutRAG says *'I could not find that in the sources I fetched.'* with zero citations. One valid reference is enough to return an answer, so check the source before relying on each claim."

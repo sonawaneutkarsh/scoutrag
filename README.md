@@ -1,8 +1,10 @@
 # ScoutRAG
 
-**Active-exploration RAG agent that refuses to answer from an empty or thin index.**
+**Active-exploration RAG agent that searches the web when local coverage is thin.**
 
-When a question arrives, ScoutRAG checks what its local vector index actually covers. If coverage is thin or empty, it does **not** hallucinate from model weights—it plans search queries, searches DuckDuckGo HTML, fetches live web pages politely with headless Playwright, chunks and embeds them locally into `sqlite-vec`, and synthesizes a grounded answer where every factual claim cites a page actually fetched in SQLite. If the fetched pages don't contain the answer, it replies `"I could not find that in the sources I fetched."` with zero citations.
+ScoutRAG checks its local vector index before answering. If coverage is thin or empty, it plans search queries, searches DuckDuckGo HTML by default, fetches pages with headless Playwright, and embeds chunks locally in `sqlite-vec`.
+
+ScoutRAG checks citation numbers against retrieved chunks and their indexed URLs. If no valid citation remains, it replies `"I could not find that in the sources I fetched."` with zero citations. A single valid reference can accompany several claims. Readers still need to check whether the cited pages support each claim.
 
 ---
 
@@ -25,7 +27,7 @@ When a question arrives, ScoutRAG checks what its local vector index actually co
 2. **Exploration Planner (`scoutrag/planner.py`):** One LLM call generates 2–4 search queries (hard-capped at 4), optional `target_domains` (only if named in the question), and `stop_if`, then routes to DuckDuckGo HTML by default (`SCOUTRAG_SEARCH=duckduckgo`), Common Crawl (`SCOUTRAG_SEARCH=commoncrawl`), or Brave Search (`SCOUTRAG_SEARCH=brave` / `SCOUTRAG_SEARCH_API_KEY`), interleaving URLs round-robin. If DDG returns HTTP `202` or a challenge page, ScoutRAG halts immediately with `"Search unavailable"`.
 3. **Polite Fetcher (`scoutrag/fetcher.py`):** Checks `robots.txt` per host, enforces ≥1s gap per host, aborts a host on `429`, fetches up to 8 pages (`15s` timeout), and strips nav/ads/scripts/chrome.
 4. **Indexer (`scoutrag/indexer.py`):** Deduplicates chunks by `(url, sha256)`, refreshes timestamps on re-fetch without duplicating vectors, and excludes chunks older than 7 days (`stale_count` exposed in API & UI).
-5. **Answerer (`scoutrag/answerer.py`):** Retrieves top-5 non-stale chunks, runs one strictly grounded LLM call, programmatically verifies every `[n]` citation against `sources` in SQLite, and forces exact refusal if no verified citation exists.
+5. **Answerer (`scoutrag/answerer.py`):** Retrieves up to five non-stale chunks, prompts the LLM with those excerpts, removes invalid citation markers, and abstains if no valid reference remains.
 6. **Observability (`scoutrag/logging_utils.py`):** Appends 1 JSON line per question to `~/.scoutrag/queries.jsonl`.
 
 ---
